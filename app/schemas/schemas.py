@@ -103,3 +103,14 @@ class DashboardSummaryOut(BaseModel):
     avg_duration: float
     overdue_actions: int
     meeting_efficiency_score: float
+
+
+class IntegrationConnectPayload(BaseModel):
+    provider: Literal["google", "gmail", "slack"]
+    token: str = Field(min_length=10, max_length=4096)
+
+
+class IntegrationOut(BaseModel):
+    id: str
+    provider: str
+    created_at: datetime
