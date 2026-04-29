@@ -1,6 +1,6 @@
 from datetime import datetime
 
-from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
@@ -31,7 +31,6 @@ from app.schemas.schemas import (
     FollowupRequest,
     MeetingOut,
     MeetingScheduleRequest,
-    SummarizeRequest,
     SummaryOut,
 )
 from app.services.celery_app import send_async_followup
@@ -126,14 +125,14 @@ def get_agenda(meeting_id: str, db: Session = Depends(get_db), current_user: Use
 @router.post("/{meeting_id}/summarize", response_model=SummaryOut)
 async def summarize_meeting(
     meeting_id: str,
-    payload: SummarizeRequest | None = None,
+    transcript_text: str | None = Form(default=None),
     transcript_file: UploadFile | None = File(default=None),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
     _ = current_user
     meeting = ensure_meeting_manage_access(db, current_user, meeting_id)
-    transcript = payload.transcript_text if payload else ""
+    transcript = transcript_text or ""
     if transcript_file:
         raw_content = await transcript_file.read()
         transcript = parse_transcript_file(
