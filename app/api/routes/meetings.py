@@ -36,6 +36,7 @@ from app.schemas.schemas import (
 )
 from app.services.celery_app import send_async_followup
 from app.services.integration_service import deliver_followup, maybe_create_calendar_event
+from app.utils.transcript_parser import parse_transcript_file
 
 router = APIRouter(prefix="/meetings", tags=["meetings"])
 
@@ -146,7 +147,12 @@ async def summarize_meeting(
         raise HTTPException(status_code=404, detail="Meeting not found")
     transcript = payload.transcript_text if payload else ""
     if transcript_file:
-        transcript = (await transcript_file.read()).decode("utf-8", errors="ignore")
+        raw_content = await transcript_file.read()
+        transcript = parse_transcript_file(
+            file_name=transcript_file.filename or "transcript.txt",
+            content=raw_content,
+            content_type=transcript_file.content_type,
+        )
     if len(transcript) < 30:
         raise HTTPException(status_code=422, detail="Transcript is too short")
     db.add(MeetingTranscript(meeting_id=meeting_id, content=transcript))
