@@ -1,11 +1,12 @@
 from fastapi import Depends, HTTPException, status
 from fastapi.security import OAuth2PasswordBearer
 from jose import JWTError, jwt
+from sqlalchemy import and_, select
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
 from app.db.session import get_db
-from app.models.models import Role, User
+from app.models.models import Meeting, MeetingParticipant, Role, User
 
 oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/auth/login")
 
@@ -36,3 +37,32 @@ def require_roles(*allowed: Role):
         return current_user
 
     return checker
+
+
+def ensure_meeting_access(db: Session, current_user: User, meeting_id: str) -> Meeting:
+    meeting = db.get(Meeting, meeting_id)
+    if not meeting:
+        raise HTTPException(status_code=404, detail="Meeting not found")
+    if current_user.role == Role.ADMIN:
+        return meeting
+    if meeting.organizer_id == current_user.id:
+        return meeting
+
+    participant = db.scalar(
+        select(MeetingParticipant).where(
+            and_(
+                MeetingParticipant.meeting_id == meeting_id,
+                MeetingParticipant.email == current_user.email,
+            )
+        )
+    )
+    if participant:
+        return meeting
+    raise HTTPException(status_code=403, detail="Not authorized")
+
+
+def ensure_meeting_manage_access(db: Session, current_user: User, meeting_id: str) -> Meeting:
+    meeting = ensure_meeting_access(db, current_user, meeting_id)
+    if current_user.role == Role.ADMIN or meeting.organizer_id == current_user.id:
+        return meeting
+    raise HTTPException(status_code=403, detail="Only organizer/admin can manage meeting")

@@ -9,7 +9,7 @@ from app.agents.agenda_agent import run_agenda_agent
 from app.agents.followup_agent import run_followup_agent
 from app.agents.scheduler_agent import run_scheduler_agent
 from app.agents.summary_agent import run_summary_agent
-from app.api.deps import get_current_user
+from app.api.deps import ensure_meeting_access, ensure_meeting_manage_access, get_current_user
 from app.db.session import get_db
 from app.models.models import (
     ActionItem,
@@ -82,21 +82,13 @@ def list_meetings(current_user: User = Depends(get_current_user), db: Session = 
 
 @router.get("/{meeting_id}", response_model=MeetingOut)
 def get_meeting(meeting_id: str, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    meeting = db.get(Meeting, meeting_id)
-    if not meeting:
-        raise HTTPException(status_code=404, detail="Meeting not found")
-    if meeting.organizer_id != current_user.id and current_user.role == "member":
-        raise HTTPException(status_code=403, detail="Not authorized")
+    meeting = ensure_meeting_access(db, current_user, meeting_id)
     return MeetingOut.model_validate(meeting, from_attributes=True)
 
 
 @router.patch("/{meeting_id}/cancel", response_model=MeetingOut)
 def cancel_meeting(meeting_id: str, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    meeting = db.get(Meeting, meeting_id)
-    if not meeting:
-        raise HTTPException(status_code=404, detail="Meeting not found")
-    if meeting.organizer_id != current_user.id:
-        raise HTTPException(status_code=403, detail="Only organizer can cancel")
+    meeting = ensure_meeting_manage_access(db, current_user, meeting_id)
     meeting.status = MeetingStatus.CANCELLED
     db.commit()
     db.refresh(meeting)
@@ -105,9 +97,7 @@ def cancel_meeting(meeting_id: str, current_user: User = Depends(get_current_use
 
 @router.post("/{meeting_id}/generate-agenda", response_model=list[AgendaItemOut])
 async def generate_agenda(meeting_id: str, payload: AgendaGenerateRequest, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    meeting = db.get(Meeting, meeting_id)
-    if not meeting:
-        raise HTTPException(status_code=404, detail="Meeting not found")
+    meeting = ensure_meeting_manage_access(db, current_user, meeting_id)
     ai_agenda = await run_agenda_agent(payload.topic)
     items = ai_agenda.get("agenda_items", [])
     db.query(AgendaItem).filter(AgendaItem.meeting_id == meeting_id).delete()
@@ -128,7 +118,7 @@ async def generate_agenda(meeting_id: str, payload: AgendaGenerateRequest, curre
 
 @router.get("/{meeting_id}/agenda", response_model=list[AgendaItemOut])
 def get_agenda(meeting_id: str, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
-    _ = current_user
+    _ = ensure_meeting_access(db, current_user, meeting_id)
     saved = db.scalars(select(AgendaItem).where(AgendaItem.meeting_id == meeting_id).order_by(AgendaItem.order)).all()
     return [AgendaItemOut.model_validate(x, from_attributes=True) for x in saved]
 
@@ -142,9 +132,7 @@ async def summarize_meeting(
     current_user: User = Depends(get_current_user),
 ):
     _ = current_user
-    meeting = db.get(Meeting, meeting_id)
-    if not meeting:
-        raise HTTPException(status_code=404, detail="Meeting not found")
+    meeting = ensure_meeting_manage_access(db, current_user, meeting_id)
     transcript = payload.transcript_text if payload else ""
     if transcript_file:
         raw_content = await transcript_file.read()
@@ -180,7 +168,7 @@ async def summarize_meeting(
 
 @router.get("/{meeting_id}/actions", response_model=list[ActionItemOut])
 def get_actions(meeting_id: str, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
-    _ = current_user
+    _ = ensure_meeting_access(db, current_user, meeting_id)
     actions = db.scalars(select(ActionItem).where(ActionItem.meeting_id == meeting_id).order_by(ActionItem.created_at.desc())).all()
     return [ActionItemOut.model_validate(a, from_attributes=True) for a in actions]
 
@@ -211,10 +199,7 @@ def reassign_action(action_id: str, payload: ActionReassignPayload, db: Session 
 
 @router.post("/{meeting_id}/send-followup")
 async def send_followup(meeting_id: str, payload: FollowupRequest, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
-    _ = current_user
-    meeting = db.get(Meeting, meeting_id)
-    if not meeting:
-        raise HTTPException(status_code=404, detail="Meeting not found")
+    meeting = ensure_meeting_manage_access(db, current_user, meeting_id)
     summary = db.scalar(select(MeetingSummary).where(MeetingSummary.meeting_id == meeting_id).order_by(MeetingSummary.created_at.desc()))
     actions = db.scalars(select(ActionItem).where(ActionItem.meeting_id == meeting_id)).all()
     followup = await run_followup_agent(
