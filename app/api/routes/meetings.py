@@ -34,6 +34,7 @@ from app.schemas.schemas import (
     SummarizeRequest,
     SummaryOut,
 )
+from app.services.celery_app import send_async_followup
 from app.services.integration_service import deliver_followup, maybe_create_calendar_event
 
 router = APIRouter(prefix="/meetings", tags=["meetings"])
@@ -217,17 +218,28 @@ async def send_followup(meeting_id: str, payload: FollowupRequest, db: Session =
     recipients = [action.owner_email for action in actions] or [participant.email for participant in meeting.participants]
     delivery_result = {"status": "queued"}
     try:
-        delivery_result = await deliver_followup(
-            db=db,
+        async_job = send_async_followup.delay(
             user_id=current_user.id,
             channel=payload.channel,
             recipients=recipients,
             subject=followup.get("subject", "Meeting follow-up"),
             body=followup.get("body", ""),
         )
-    except ValueError:
-        # We still persist follow-up logs even when integrations are absent.
-        delivery_result = {"status": "not-delivered", "reason": "integration_not_configured"}
+        delivery_result = {"status": "queued", "task_id": async_job.id}
+    except Exception:
+        # We still persist follow-up logs even when background dispatch is unavailable.
+        delivery_result = {"status": "not-delivered", "reason": "background_queue_unavailable"}
+        try:
+            delivery_result = await deliver_followup(
+                db=db,
+                user_id=current_user.id,
+                channel=payload.channel,
+                recipients=recipients,
+                subject=followup.get("subject", "Meeting follow-up"),
+                body=followup.get("body", ""),
+            )
+        except ValueError:
+            delivery_result = {"status": "not-delivered", "reason": "integration_not_configured"}
     log = FollowupLog(meeting_id=meeting_id, channel=payload.channel, message=followup.get("body", ""))
     db.add(log)
     db.commit()
