@@ -1,9 +1,3 @@
-from fastapi.testclient import TestClient
-
-from main import app
-
-
-def test_health() -> None:
-    client = TestClient(app)
+def test_health(client) -> None:
     response = client.get("/health")
     assert response.status_code == 200
