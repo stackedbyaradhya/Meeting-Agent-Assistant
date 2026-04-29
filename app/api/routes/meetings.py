@@ -34,6 +34,7 @@ from app.schemas.schemas import (
     SummarizeRequest,
     SummaryOut,
 )
+from app.services.integration_service import deliver_followup, maybe_create_calendar_event
 
 router = APIRouter(prefix="/meetings", tags=["meetings"])
 
@@ -51,12 +52,21 @@ async def schedule_meeting(
         scheduled_at=payload.scheduled_at,
         duration_minutes=payload.duration_minutes,
         timezone=payload.timezone,
-        meeting_link=f"https://meet.google.com/{datetime.utcnow().strftime('%H%M%S')}",
+        meeting_link="",
     )
     db.add(meeting)
     db.flush()
     for email in payload.participants:
         db.add(MeetingParticipant(meeting_id=meeting.id, email=str(email), timezone=payload.timezone))
+    meeting.meeting_link = await maybe_create_calendar_event(
+        db=db,
+        user_id=current_user.id,
+        meeting_title=payload.title,
+        start_at=payload.scheduled_at,
+        duration_minutes=payload.duration_minutes,
+        timezone=payload.timezone,
+        attendees=[str(email) for email in payload.participants],
+    ) or f"https://meet.google.com/{datetime.utcnow().strftime('%H%M%S')}"
     db.commit()
     db.refresh(meeting)
     return MeetingOut.model_validate(meeting, from_attributes=True)
@@ -204,7 +214,26 @@ async def send_followup(meeting_id: str, payload: FollowupRequest, db: Session =
         summary.summary if summary else "No summary available",
         [{"task": a.task, "owner_email": a.owner_email, "completed": a.completed} for a in actions],
     )
+    recipients = [action.owner_email for action in actions] or [participant.email for participant in meeting.participants]
+    delivery_result = {"status": "queued"}
+    try:
+        delivery_result = await deliver_followup(
+            db=db,
+            user_id=current_user.id,
+            channel=payload.channel,
+            recipients=recipients,
+            subject=followup.get("subject", "Meeting follow-up"),
+            body=followup.get("body", ""),
+        )
+    except ValueError:
+        # We still persist follow-up logs even when integrations are absent.
+        delivery_result = {"status": "not-delivered", "reason": "integration_not_configured"}
     log = FollowupLog(meeting_id=meeting_id, channel=payload.channel, message=followup.get("body", ""))
     db.add(log)
     db.commit()
-    return {"status": "sent", "channel": payload.channel, "subject": followup.get("subject", "Meeting follow-up")}
+    return {
+        "status": "sent",
+        "channel": payload.channel,
+        "subject": followup.get("subject", "Meeting follow-up"),
+        "delivery": delivery_result,
+    }
